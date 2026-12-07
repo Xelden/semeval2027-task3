@@ -1,0 +1,27 @@
+{
+  "system": "s1_xll_agglo-average_0.4_multi-lowo",
+  "results": {
+    "SV": {
+      "1a_precision": 0.8972440038217837,
+      "1a_recall": 0.7517648946698103,
+      "1a_fcubed": 0.8120990768808218,
+      "1b_spearman": 0.5584836732832146
+    }
+  },
+  "params": {
+    "algo": "agglo-average",
+    "param": 0.4,
+    "delta": {
+      "kvinna": null,
+      "skär": null,
+      "fröken": null,
+      "dumpa": null,
+      "exportera": null,
+      "fru": null,
+      "herre": null,
+      "förort": null,
+      "suga": null,
+      "motiv": null
+    }
+  }
+}

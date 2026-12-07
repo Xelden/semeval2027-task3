@@ -1,0 +1,91 @@
+{
+  "system": "s2_pool-multi_pool_dwug_de",
+  "results": {
+    "DE": {
+      "2_f1": 0.6080580271102949
+    }
+  },
+  "per_word": {
+    "DE": {
+      "2_f1": {
+        "Abgesang#sense1": 0.21621621621621623,
+        "Abgesang#sense0": 0.7307692307692307,
+        "abdecken#sense5": 0.4,
+        "abdecken#sense1": 0.11428571428571428,
+        "abdecken#sense3": 0.9230769230769231,
+        "Manschette#sense1": 0.9736842105263158,
+        "Manschette#sense4": 0.25806451612903225,
+        "Manschette#sense3": 0.2777777777777778,
+        "Knotenpunkt#sense1": 0.8571428571428571,
+        "Knotenpunkt#sense3": 0.3157894736842105,
+        "Schmiere#sense0": 0.8372093023255814,
+        "Schmiere#sense7": 0.14285714285714285,
+        "Schmiere#sense5": 0.4444444444444444,
+        "zersetzen#sense0": 0.4878048780487805,
+        "zersetzen#sense1": 0.9491525423728814,
+        "packen#sense1": 0.7058823529411765,
+        "packen#sense3": 0.8571428571428571,
+        "packen#sense4": 0.8,
+        "Rezeption#sense2": 0.04,
+        "Rezeption#sense1": 1.0,
+        "Engpaß#sense2": 0.6666666666666666,
+        "Engpaß#sense1": 0.625,
+        "Dynamik#sense2": 0.631578947368421,
+        "Dynamik#sense1": 0.9142857142857143,
+        "ausspannen#sense2": 0.7391304347826086,
+        "ausspannen#sense1": 0.16666666666666666,
+        "ausspannen#sense3": 0.2222222222222222,
+        "Eintagsfliege#sense1": 0.8627450980392157,
+        "Eintagsfliege#sense2": 0.6764705882352942,
+        "artikulieren#sense1": 0.4,
+        "artikulieren#sense2": 0.0,
+        "Fuß#sense1": 0.8936170212765957,
+        "Fuß#sense7": 0.0,
+        "Fuß#sense5": 0.8888888888888888,
+        "abgebrüht#sense2": 0.9361702127659575,
+        "abgebrüht#sense1": 0.9583333333333334,
+        "Ohrwurm#sense2": 0.9333333333333333,
+        "Ohrwurm#sense1": 0.7804878048780488,
+        "überspannen#sense4": 0.6,
+        "überspannen#sense3": 0.6440677966101694,
+        "überspannen#sense0": 0.26666666666666666,
+        "Titel#sense4": 0.8648648648648649,
+        "Titel#sense5": 0.972972972972973,
+        "abbauen#sense2": 0.35714285714285715,
+        "abbauen#sense3": 0.8695652173913043,
+        "abbauen#sense1": 0.8292682926829268,
+        "Mißklang#sense1": 0.5161290322580645,
+        "Mißklang#sense2": 0.48484848484848486,
+        "Armenhaus#sense0": 0.6,
+        "Armenhaus#sense2": 0.9830508474576272,
+        "Sensation#sense2": 0.4666666666666667,
+        "Sensation#sense0": 0.9487179487179487,
+        "Seminar#sense1": 0.5625,
+        "Seminar#sense4": 0.6865671641791045,
+        "Seminar#sense3": 0.16326530612244897
+      }
+    }
+  },
+  "params": {
+    "features": [
+      "xll",
+      "xll_rank",
+      "xll_mean",
+      "xll_sd",
+      "xll_z",
+      "xll_gap",
+      "xllclu0.2",
+      "xllclu0.2_rank",
+      "xllclu0.2_mean",
+      "xllclu0.2_sd",
+      "xllclu0.2_z",
+      "xllclu0.2_gap",
+      "e5",
+      "e5_rank",
+      "e5_mean",
+      "e5_sd",
+      "e5_z",
+      "e5_gap"
+    ]
+  }
+}

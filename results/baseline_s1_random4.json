@@ -1,0 +1,11 @@
+{
+  "system": "baseline:s1_random4",
+  "results": {
+    "SV": {
+      "1a_precision": 0.2642506130700029,
+      "1a_recall": 0.653710835371888,
+      "1a_fcubed": 0.36136792566795745,
+      "1b_spearman": 0.18675318244187267
+    }
+  }
+}

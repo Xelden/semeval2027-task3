@@ -1,0 +1,11 @@
+{
+  "system": "baseline:s1_one_cluster",
+  "results": {
+    "SV": {
+      "1a_precision": 0.9811562528047861,
+      "1a_recall": 0.6464234901205773,
+      "1a_fcubed": 0.7563415432223628,
+      "1b_spearman": null
+    }
+  }
+}

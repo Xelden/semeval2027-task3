@@ -1,0 +1,11 @@
+{
+  "system": "baseline:s1_period_cluster",
+  "results": {
+    "SV": {
+      "1a_precision": 0.18037674618177368,
+      "1a_recall": 0.6832688659926672,
+      "1a_fcubed": 0.26435958103429413,
+      "1b_spearman": null
+    }
+  }
+}

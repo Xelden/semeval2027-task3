@@ -1,0 +1,39 @@
+[project]
+authors = [
+    {name = "Xelden", email = "anpiz@protonmail.com"},
+]
+requires-python = "<4.0,>=3.12"
+name = "template"
+version = "0.1.0"
+description = ""
+readme = "README.md"
+dependencies = [
+    "bcubed>=1.5",
+    "numpy>=2.5.4",
+    "pandas>=3.1.1",
+    "scikit-learn>=1.9.1",
+    "scipy>=1.18.1",
+    "sentence-transformers>=6.2.0",
+    "sentencepiece>=0.2.3",
+    "torch>=2.15.0",
+    "transformers>=5.22.2",
+]
+
+[project.scripts]
+template = "src.main:main"
+
+[build-system]
+requires = ["pdm-backend"]
+build-backend = "pdm.backend"
+
+[tool.pdm.build]
+includes = ["./"]
+
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }

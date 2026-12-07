@@ -1,0 +1,11 @@
+{
+  "system": "baseline:s1_singletons",
+  "results": {
+    "SV": {
+      "1a_precision": 0.027395895665965057,
+      "1a_recall": 1.0,
+      "1a_fcubed": 0.05230370832762247,
+      "1b_spearman": -0.17385825265522475
+    }
+  }
+}

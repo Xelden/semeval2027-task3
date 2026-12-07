@@ -1,0 +1,54 @@
+\documentclass[11pt]{article}
+
+% "final" for SemEval system papers (non-anonymous); "review" for anonymous; "preprint" for arXiv.
+\usepackage[$if(acl-mode)$$acl-mode$$else$final$endif$]{acl}
+
+\usepackage{times}
+\usepackage{latexsym}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{microtype}
+\usepackage{inconsolata}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{amsmath}
+
+% Pandoc helpers
+\newcommand{\aclbr}{\\}  % line break inside \author (use in YAML)
+% Draft notes: findings/procedure to be rewritten before submission. Set to {} to hide.
+\newcommand{\draftnote}[1]{{\color{blue!70!black}\footnotesize [Draft: #1]}}
+\providecommand{\tightlist}{\setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}}
+$if(highlighting-macros)$
+$highlighting-macros$
+$endif$
+$for(header-includes)$
+$header-includes$
+$endfor$
+
+\title{$title$}
+
+\author{$for(author)$$author$$sep$ \And $endfor$}
+
+\begin{document}
+\maketitle
+
+$if(abstract)$
+\begin{abstract}
+$abstract$
+\end{abstract}
+$endif$
+
+$body$
+
+$if(natbib)$
+% acl.sty already sets \bibliographystyle{acl_natbib}
+\bibliography{$for(bibliography)$$bibliography$$sep$,$endfor$}
+$endif$
+
+$for(include-after)$
+$include-after$
+$endfor$
+
+\end{document}

@@ -1,0 +1,46 @@
+{
+  "system": "s2_pool-multi_xset",
+  "results": {
+    "SV": {
+      "2_f1": 0.5614977758209858
+    }
+  },
+  "per_word": {
+    "SV": {
+      "2_f1": {
+        "kvinna": 0.3707865168539326,
+        "skär": 0.3956043956043956,
+        "fröken": 0.12987012987012986,
+        "dumpa": 0.5389221556886228,
+        "exportera": 0.9929078014184397,
+        "fru": 0.9395711500974658,
+        "herre": 0.2465753424657534,
+        "förort": 0.6547085201793722,
+        "suga": 0.45714285714285713,
+        "motiv": 0.8888888888888888
+      }
+    }
+  },
+  "params": {
+    "features": [
+      "xll",
+      "xll_rank",
+      "xll_mean",
+      "xll_sd",
+      "xll_z",
+      "xll_gap",
+      "xllclu0.2",
+      "xllclu0.2_rank",
+      "xllclu0.2_mean",
+      "xllclu0.2_sd",
+      "xllclu0.2_z",
+      "xllclu0.2_gap",
+      "e5",
+      "e5_rank",
+      "e5_mean",
+      "e5_sd",
+      "e5_z",
+      "e5_gap"
+    ]
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "system": "baseline:s2_random",
+  "results": {
+    "SV": {
+      "2_f1": 0.37382468093451016
+    }
+  }
+}

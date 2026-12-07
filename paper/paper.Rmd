@@ -1,0 +1,1054 @@
+---
+title: "VerbaNex at SemEval-2027 Task 3: TODO System Title"
+author:
+  - "TODO Author \\aclbr TODO Affiliation \\aclbr \\texttt{email@example.com}"
+abstract: |
+  TODO. This paper describes our participation in SemEval-2027 Task 3, Semantic
+  Change Across Multiple Time Periods, which covers diachronic word sense induction
+  (Subtask 1) and hypothesis-driven change detection (Subtask 2) over ten time
+  periods in six languages.
+acl-mode: final
+bibliography: references.bib
+output:
+  bookdown::pdf_document2:
+    template: acl-template.tex
+    citation_package: natbib
+    keep_tex: true
+    toc: false
+    number_sections: true
+    fig_caption: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE,
+                      fig.align = "center", out.width = "\\linewidth",
+                      fig.width = 3.3, fig.height = 2.2, dev = "pdf")
+library(tidyverse)
+library(jsonlite)
+library(kableExtra)
+
+root <- normalizePath("..")
+read_jsonl <- function(path) {
+  lines <- readLines(path, encoding = "UTF-8", warn = FALSE)
+  map(lines, \(l) fromJSON(l, simplifyVector = FALSE))
+}
+
+# Results: every results/*.json produced by `python -m src.evaluate ... -o results/X.json`
+results <- list.files(file.path(root, "results"), pattern = "\\.json$", full.names = TRUE) |>
+  map(\(f) {
+    r <- fromJSON(f, simplifyVector = FALSE)
+    imap(r$results, \(s, lang) as_tibble(map(s, \(v) if (is.null(v)) NA_real_ else v)) |>
+           mutate(language = lang)) |>
+      list_rbind() |>
+      mutate(system = r$system)
+  }) |>
+  list_rbind()
+
+fmt3 <- \(x) ifelse(is.na(x), "--", sprintf("%.3f", x))
+# AUC via the Mann-Whitney statistic (ties count 1/2)
+auc <- function(score, gold) {
+  r <- rank(score); n1 <- sum(gold == 1); n0 <- sum(gold == 0)
+  (sum(r[gold == 1]) - n1 * (n1 + 1) / 2) / (n1 * n0)
+}
+s2_scores <- list.files(file.path(root, "results/analysis"), pattern = "^s2_scores_.*\\.csv$",
+                        full.names = TRUE) |>
+  map(\(f) read_csv(f, show_col_types = FALSE) |>
+        mutate(across(any_of(c("period", "sentence_id", "word")), as.character)) |>
+        mutate(method = str_match(basename(f), "s2_scores_(.*)_([A-Z]{2})\\.csv")[, 2],
+               language = str_match(basename(f), "_([A-Z]{2})\\.csv")[, 2])) |>
+  list_rbind()
+s2_auc <- s2_scores |> group_by(method, language, word) |>
+  summarise(auc = auc(score, gold), .groups = "drop")
+```
+
+# Introduction
+
+TODO: motivation for multi-period semantic change; contributions.
+The task [@semeval2027task3] extends earlier two-period shared tasks such as
+@schlechtweg2020semeval to ten time periods spanning roughly 1880--2023.
+
+# Related Work {#sec:related}
+
+\draftnote{First draft, built from a literature search (notes in \texttt{notes/literature/}). To be shortened to fit the page limit; check that every claim matches the cited paper once the full texts have been read.}
+
+**Lexical semantic change detection.** Shared tasks on unsupervised lexical semantic
+change detection [@schlechtweg2020semeval; @basile2020diacrita; @kutuzov2021rushift;
+@zamorareina2022lscdiscovery] compare two (or three) time periods and score words by
+their degree of change. Approaches based on contextualised embeddings either compare
+usage representations directly, e.g.\ the average pairwise distance between periods,
+or first cluster usages into senses and compare the resulting sense distributions,
+e.g.\ with the Jensen--Shannon divergence
+[@giulianelli2020analysing; @martinc2020clusters; @montariol2021scalable].
+In SemEval-2020 the form-based measures were generally stronger [@kutuzov2020uiouva],
+but sense-based approaches are the only ones that yield interpretable senses, which
+this task requires. @periti2024survey survey the area. Among encoders, XL-LEXEME
+[@cassotti2023xllexeme], an XLM-R bi-encoder fine-tuned on multilingual word-in-context
+data [@pilehvar2019wic; @raganato2020xlwic; @martelli2021mclwic], is the strongest
+open model in a systematic comparison, which also shows that sense induction is much
+harder than pairwise word-in-context classification [@periti2024systematic].
+Work on more than two periods is recent: @periti2025widid track clusters incrementally
+over many periods, and @periti2024multiple argue for diachronic word sense induction
+over multiple periods as the complete formulation of the problem, which is close to
+Subtask 1.
+
+**Word usage graphs and sense induction.** The gold data of recent semantic change
+benchmarks are word usage graphs: annotators judge the relatedness of usage pairs and
+the graph is partitioned with weighted correlation clustering
+[@schlechtweg2021dwug; @schlechtweg2024moredwugs]. Replacing human judgements by the
+predictions of a word-in-context model and clustering the resulting graph is a natural
+automatic counterpart. @schlechtweg2025sense compare several graph clusterings of
+word-in-context predictions on 24 words: spectral clustering with the number of clusters
+chosen by the silhouette score works best for both sense induction and change detection,
+ahead of a stochastic block model and of the correlation clustering used for the human
+graphs; they also find that hyperparameters tuned for sense induction transfer better to
+change detection than the reverse, which they attribute to the small number of words
+available for tuning on the change detection task. @noble2024edge improve the graphs by
+predicting missing edges.
+@schlechtweg2024lscdbenchmark provide a common benchmark for this pipeline.
+Classical word sense induction instead clusters lexical substitutes predicted by a
+language model [@amrami2018wsi; @eyal2022wsi], the latter letting graph community
+detection decide the number of senses. Usages with several senses, which our gold data
+contains, call for overlapping clusterings and for the extended BCubed measure
+[@amigo2009bcubed]; SemEval-2013 Task 13 evaluated graded, multi-sense annotations
+[@jurgens2013semeval].
+
+**Linking usages to dictionary senses.** Subtask 2 is a binary, single-definition form
+of gloss-based word sense disambiguation. Gloss-informed models either cross-encode a
+context with a gloss [@huang2019glossbert] or encode them separately and compare them
+[@blevins2020bem], the latter scaling better and helping rare senses; state-of-the-art
+English systems use the whole sense inventory [@barba2021consec], which is not available
+here. Gloss bi-encoders trained only on English transfer zero-shot to other languages
+[@rachinskiy2021glossreader; @pasini2021xlwsd], and translation can serve as a bridge
+[@kang2024translate]. The closest earlier task is AXOLOTL'24 [@fedorova2024axolotl],
+whose first subtask asked whether usages from a new period belong to one of the
+dictionary senses of an older one. Its best system combined a gloss-informed bi-encoder
+with sense induction and calibrated the decision with a classifier over distance
+features, after finding raw usage--gloss similarities unreliable for detecting new
+senses [@kokosinskii2024deepchange]; other participants used a gloss--context
+classifier with a probability threshold [@dorkin2024tartunlp] or graph clustering
+[@ma2024presence]. Definition generation offers a complementary, interpretable sense
+representation [@giulianelli2023defgen; @kutuzov2024enriching; @fedorova2024defgen;
+@periti2024defs], now with open multilingual generators [@fedorova2025explaining].
+Small decoder-only language models lag behind much smaller encoders on word-meaning
+tasks [@qorib2024decoder], and only very large models match specialised disambiguation
+systems [@meconi2025llmsenses].
+
+**From scores to labels.** Turning a per-word score into binary labels when the
+prevalence of the target sense varies widely is a quantification and thresholding
+problem. Class priors under distribution shift can be estimated by EM
+[@saerens2002adjusting], by adjusting classify-and-count estimates
+[@forman2008quantifying], or by matching score distributions
+[@gonzalezcastro2013hdy; @maletzke2019dys]; @esuli2023quantify give an overview and
+@moreo2021quapy an implementation. For calibrated probabilities, the F1-optimal
+threshold is half the attainable F1, and labelling every item positive is optimal when
+the scores are uninformative [@lipton2014f1]; expected F1 can be maximised exactly
+[@jansche2007f; @dembczynski2011exact] or with plug-in approximations
+[@nan2012optimizing]. In information retrieval, per-query mixtures of a Normal
+(relevant) and an Exponential (non-relevant) score distribution are used to choose
+rank cut-offs [@manmatha2001score; @arampatzis2009stop]. In lexical semantics, sense
+distributions have long been estimated without sense-annotated data, from predominant
+sense detection [@mccarthy2004predominant] to topic models that also detect unattested
+and novel senses [@lau2014sensedist; @bennett2016lexsemtm].
+
+# Task and Data {#sec:task}
+
+```{r dev-stats}
+dev_counts <- read_tsv(file.path(root, "data/dev/SV/usages_count.tsv"), show_col_types = FALSE)
+dev_gold1  <- read_jsonl(file.path(root, "data/dev/SV/subtask1.jsonl"))
+dev_gold2  <- read_jsonl(file.path(root, "data/dev/SV/subtask2.jsonl"))
+
+dev_words <- tibble(
+  word   = map_chr(dev_gold1, "word"),
+  labels = map(dev_gold1, \(x) unlist(x$label))
+) |>
+  group_by(word) |>
+  summarise(usages = n(),
+            senses = n_distinct(unlist(labels)),
+            multi  = mean(lengths(labels) > 1)) |>
+  left_join(
+    tibble(word = map_chr(dev_gold2, "word"), pos = map_int(dev_gold2, "label")) |>
+      group_by(word) |> summarise(target_share = mean(pos)),
+    by = "word")
+```
+
+Subtask 1 asks systems to assign each usage of a target word to one or more induced
+senses; it is evaluated with extended BCubed F1 [@amigo2009bcubed] (1a) and with the
+Spearman correlation between predicted and gold Jensen--Shannon distances of sense
+distributions in consecutive periods (1b). Subtask 2 provides one sense definition
+per word and asks for a binary decision per usage, evaluated with F1 averaged over
+words.
+
+The Swedish development set contains `r nrow(dev_words)` words and
+`r sum(dev_words$usages)` usages (Table \@ref(tab:dev)). We additionally use the
+synthetic English dataset of @saponara2026synthetic.
+
+```{r dev, results="asis"}
+dev_words |>
+  arrange(word) |>
+  mutate(multi = scales::percent(multi, 1), target_share = scales::percent(target_share, 1)) |>
+  kable(format = "latex", booktabs = TRUE, linesep = "",
+        col.names = c("Word", "Usages", "Senses", "Multi", "S2 pos."),
+        caption = "Swedish development data: usages, gold senses, share of usages with more than one sense, and share of usages matching the Subtask 2 definition.") |>
+  kable_styling(font_size = 8, latex_options = "hold_position")
+```
+
+# System Overview {#sec:system}
+
+Our systems are deliberately lightweight: they only use openly available pre-trained
+models, run on CPU, and involve no task-specific fine-tuning. Both subtasks build on
+a target-aware usage encoder and differ in how its representations are turned into
+predictions.
+
+## Usage Representations
+
+We encode every usage with XL-LEXEME [@cassotti2023xllexeme], an XLM-R large
+bi-encoder fine-tuned on multilingual Word-in-Context data so that two usages of a
+word are close in embedding space when they express the same meaning. Following the
+original implementation, the target span is enclosed by the special tokens
+`<t>` and `</t>`, the token sequence is centred on the target and truncated to 128
+sub-word tokens, and the usage embedding is the mean of all token representations,
+which we L2-normalise.
+
+\draftnote{The original \texttt{WordTransformer} package depends on \texttt{distutils}, which was removed in Python 3.12; we re-implemented its tokenisation, centring and pooling on top of \texttt{transformers}. To verify: embeddings match the reference implementation.}
+
+## Subtask 2: Hypothesis-Driven Change Detection {#sec:s2}
+
+Subtask 2 is a binary decision for each pair (usage, definition). We split it into a
+*scoring* step, which assigns each usage a real-valued compatibility score with the
+definition, and a *decision* step, which turns the scores of one target word into
+0/1 labels.
+
+**Scoring.** We compare two scorers:
+
+(i) *XL-LEXEME definition similarity* (`xll`): the definition is turned into a
+pseudo-usage of the target, "`<t>`word`</t>`: definition", and the score is the
+cosine similarity between its embedding and that of the usage. The intuition is that
+a gloss of a sense behaves like an idealised usage of that sense.
+
+(ii) *Zero-shot NLI* (`nli`): a multilingual NLI cross-encoder
+(mDeBERTa-v3-base fine-tuned on multilingual NLI; @laurer2022mdeberta) receives the
+usage sentence as premise and the hypothesis *The word "w" in this sentence means: d*,
+where *w* is the surface form of the target in the sentence and *d* the definition;
+the score is the entailment probability. The hypothesis template is in English for
+all languages.
+
+(iii) *Retrieval embedders* (`e5`, `bge`): general-purpose multilingual retrieval
+models, multilingual-e5-large-instruct [@wang2024me5] and BGE-M3 [@chen2024bgem3],
+score the cosine similarity between a query built from the usage
+("Word: *w* / Sentence: *s*") and a document built from the gloss
+("Word: *w* / Definition: *d*"). For e5 the query is prefixed with the instruction
+*Given a sentence and a target word in it, retrieve the dictionary definition of the
+meaning the target word has in that sentence*. Unlike XL-LEXEME, these models were
+trained to match texts of different types (queries and documents), which is closer to
+matching a usage with a gloss.
+
+(iv) *LLM judge* (`qwen`): an open instruction-tuned LLM, Qwen3-1.7B [@qwen3] in
+non-thinking mode, is prompted with the language, the sentence, the target word and the
+meaning, and asked whether the word is used with that meaning, answering only *Yes* or
+*No*. The score is $P(\textit{Yes})/(P(\textit{Yes})+P(\textit{No}))$ for the first
+answer token; nothing is generated.
+
+(v) *Seed propagation* (`<base>prop`$k$): the $k$ usages with the highest score under
+a base scorer are taken as exemplars of the target sense, and every usage is scored by
+its mean XL-LEXEME cosine similarity to these exemplars (excluding itself). The
+definition is thus only used to locate the sense, and the decision relies on
+usage--usage similarity, which is what XL-LEXEME was trained for.
+
+(vi) *Cluster-level labelling* (`<base>clu`$t$): usages are first clustered as in
+Subtask 1 (Section \@ref(sec:s1)) with a distance threshold $t$, and the score of every
+usage is replaced by the mean score of its cluster. Decisions are thus made for whole
+induced senses, which links the two subtasks: a definition is matched to the induced
+senses rather than to individual usages.
+
+(vii) *Ensembles* (`a+b`): the scores of several scorers are z-normalised over all usages
+of the language (not per word, to keep differences in sense prevalence) and averaged.
+
+**Preprocessing.** Definitions are NFC-normalised and soft hyphens (U+00AD) are removed;
+they occur in one Swedish development gloss and silently alter sub-word tokenisation.
+
+**Decision.** Score scales differ across words and scorers, and the matching sense can be
+anything from rare to dominant, so turning scores into labels is a problem of its own.
+We compare three label-free rules, applied to the scores of each word separately:
+`kmeans2`, 1-D 2-means, labelling the high cluster as matching; `gmm2`, a two-component
+Gaussian mixture (which, unlike 2-means, allows the two groups to differ in size and
+spread), labelling usages whose posterior for the high component exceeds 0.5; and
+`kde-valley`, which estimates the density of the scores with a Gaussian kernel (Scott's
+bandwidth) and thresholds at its deepest valley, the depth of a local minimum being
+measured against the lower of the highest peaks on either side (a unimodal density
+labels every usage as matching). Two further label-free rules follow the
+score-distributional approach to rank cut-offs in information retrieval
+[@manmatha2001score; @arampatzis2009stop]: the scores of each word are modelled as a
+mixture of a normal density for the matching usages and a shifted exponential (`nexp`)
+or a second normal (`nn`, as a control) for the others, both truncated to the observed
+score range; the mixture is fitted by bounded maximum likelihood from twelve random
+starts, keeping the start with the best $\chi^2$ fit and rejecting fits whose matching
+component is not the higher one, and the expected numbers of matching and non-matching
+usages above each rank give an estimated F1 per rank, whose maximum sets the cut-off.
+We also compare three rules that use the development
+labels: `thr`, a single global threshold on raw scores tuned to maximise mean per-word
+F1; `z`, the same on per-word z-normalised scores; and `platt-ef1`, which fits a
+logistic calibration from score to $P(\text{match})$ and then labels, per word, the
+$k$ most probable usages, with $k$ maximising the plug-in estimate of expected F1,
+$2\sum_{i \le k} p_{(i)} / (k + \sum_i p_i)$ \citep{nan2012optimizing}. Unlike a fixed
+threshold, this adapts the number of positives to how much probability mass the word
+has. Because these rules are tuned on the development words themselves, we report them
+with leave-one-word-out cross-validation (`-lowo`): the parameters applied to each word
+are fitted on the remaining nine. A threshold tuned on all ten words (`thr-oracle`)
+is reported only as an optimistic reference.
+
+**Calibration and prevalence estimation.** Two further families of labelled rules,
+suggested by the literature (Section \@ref(sec:related)), are also evaluated
+leave-one-word-out. (i) *Feature-based calibration*, in the spirit of
+@kokosinskii2024deepchange: a logistic regression (L2, $C = 0.1$, not tuned) over
+per-usage features, either XL-LEXEME-only (`lrX`: the raw definition similarity, its
+within-word rank, z-score and gap to the word's maximum, the cluster-level and
+propagated scores, and the relative size of the usage's Subtask 1 cluster) or with the
+other scorers added (`lrA`: e5, BGE-M3, NLI and Qwen3 scores and their within-word
+ranks). Its probabilities are turned into labels with a 0.5 threshold, with the
+expected-F1 top-$k$ rule, after EM re-estimation of each word's prior
+[@saerens2002adjusting], or by labelling the top $\mathrm{round}(\bar p\,n)$ usages
+(probabilistic classify-and-count). (ii) *Quantification then cut-off* on a single
+score: the prevalence of the sense in each word is estimated with EM prior
+re-estimation (SLD), adjusted classify-and-count [ACC, @forman2008quantifying] or HDy
+[@gonzalezcastro2013hdy], and then used either to pick the number of positives (ACC)
+or to form posteriors for the expected-F1 rule (SLD, HDy, the latter with
+class-conditional kernel density estimates from the other words).
+
+**Scorers as agents.** The scorers are complementary at the word level (Section
+\@ref(sec:res-s2)), but averaging them does not help, and choosing a scorer per word
+needs a reliability estimate that does not use labels. We treat each scorer as an agent
+that judges every usage and estimate the agents' reliability per word from their
+agreement, as in the aggregation of crowd-sourced labels. All methods below assume
+that the agents' errors are independent given the true label, and all work per word
+and without labels. *Spectral meta-learner* [@parisi2014ranking]: under that
+assumption the covariance matrix of the agents' within-word ranks is rank one off the
+diagonal, with a leading eigenvector proportional to each agent's separation between
+matching and non-matching usages; we estimate it with an iteratively re-estimated
+diagonal and combine the ranks with these weights (negative weights set to zero), or
+keep only the agent with the largest weight (*per-word selection*). *Dawid--Skene*
+[@dawid1979maximum]: each agent votes with its own per-word 2-means split, and EM
+estimates every agent's sensitivity and specificity and the prevalence of the sense;
+the output is the posterior probability of a match. A continuous variant fits a
+two-component Gaussian mixture with diagonal covariance (i.e.\ naive Bayes) to the
+probit-transformed ranks. As a baseline, the per-word z-scores are averaged with equal
+weights. The combined scores go through the same decision rules as single scorers;
+the posteriors are also labelled directly with the expected-F1 rule, which makes the
+whole pipeline label-free.
+
+## Subtask 1: Diachronic Sense Induction {#sec:s1}
+
+For each target word we pool its usages from all periods, embed them with XL-LEXEME,
+and cluster the embeddings; cluster ids are the induced senses. Pooling across periods
+guarantees that sense ids are shared over time, which Subtask 1b requires: the per-period
+cluster distributions are compared with Jensen--Shannon distance by the official scorer.
+We compare agglomerative clustering with average and complete linkage over cosine
+distance, cut at a distance threshold (so the number of senses is not fixed in advance),
+and affinity propagation with the preference set to a multiple of the median similarity.
+Following the literature on word usage graphs (Section \@ref(sec:related)), we also treat
+the cosine similarities between a word's usages as a weighted graph and partition it
+with two graph methods. *Spectral clustering* uses the similarity matrix (negative
+values set to zero) as affinity and chooses the number of clusters $k \in \{2, \dots, 10\}$
+per word by the silhouette score on cosine distances, which @schlechtweg2025sense found
+best for both sense induction and change detection; since the silhouette is undefined
+for a single cluster and a single sense is frequent in our data, a word is kept as one
+cluster when its best silhouette is below a threshold, which is the method's only
+hyper-parameter. *Correlation clustering*, the method used to cluster the human-annotated
+gold graphs [@schlechtweg2021dwug], gives each edge the weight $\cos - \theta$ and looks
+for the partition with the largest total within-cluster weight; we optimise it by greedy
+local search (repeatedly moving each usage to the cluster, or new singleton, with the
+largest total weight to it), starting from the average-linkage partition at distance
+$1 - \theta$. This local search is best-response dynamics in a hedonic coalition
+formation game in which every usage is an agent whose utility is its total edge weight to
+the members of its cluster. Since these preferences are additively separable and
+symmetric, the game has a potential, the total within-cluster weight, which every
+improving move increases [@bogomolnaia2002hedonic]; the search therefore cannot cycle
+and ends at a Nash-stable partition, in which no usage prefers another cluster or being
+alone (we also cap it at 50 sweeps).
+
+**Multiple senses per usage.** The gold data assigns more than one sense to some usages
+(up to half of them for some words; Table \@ref(tab:dev)). We therefore test a simple
+extension: a usage additionally receives the most similar other cluster (cosine to the
+L2-normalised centroid, clusters with at least five members) when that similarity is
+within a margin $\delta$ of the similarity to its own centroid. Since the synthetic data
+has a single sense per sentence, $\delta$ is selected on the Swedish development words
+with leave-one-word-out cross-validation.
+
+# Experimental Setup {#sec:setup}
+
+**Data.** The only gold data released before the evaluation phase is the Swedish
+development set (10 words, Table \@ref(tab:dev)). For Subtask 1 we additionally use the
+synthetic English data of @saponara2026synthetic, which provides sense-annotated
+generated sentences for `r format(2347, big.mark=",")` lemmas over ten 20-year periods
+(1810--1990); we treat each year bin as a period. Its sense identifiers point to a
+proprietary dictionary and no definitions are distributed, so it is not usable for
+Subtask 2.
+
+**Additional Subtask 2 data.** Ten development words are too few to rank decision rules
+or scorers reliably (Section \@ref(sec:res-s2)). We therefore built three further
+Subtask-2-style evaluation sets from public sense-annotated resources
+(Table \@ref(tab:extra-stats)): German historical newspaper and literary usages from
+DWUG DE Sense [@schlechtweg2024dwugdesense; @schlechtweg2023thesis], annotated by three
+annotators with DWDS senses (majority label; ties discarded); usages of Old Literary
+Finnish with dictionary glosses from the AXOLOTL'24 development and test sets
+[@fedorova2024axolotl]; and English sentences from SemCor [@miller1993semcor] with WordNet
+glosses [@miller1995wordnet] (example sentences removed from the glosses). Each
+(word, sense) pair with a prevalence between 5\% and 95\% and at least three positive
+usages becomes one item, in which every usage of the word is labelled 1 if annotated
+with that sense; we keep at most three senses and 300 usages per word, and 40 randomly
+chosen words for Finnish and English. None of these languages and resources is part of
+the task's evaluation data, so they can be used freely for model selection; they differ
+from it in genre and, for Finnish and English, in time span (the Finnish usages are
+short fragments, SemCor is synchronic). On these sets the labelled rules hold out all
+items of the same word at once, since the items of one word share their usages with
+complementary labels.
+
+\draftnote{Procedure: our first run on the extra sets held out a single (word, sense) item per fold, so the other senses of the same word, i.e.\ the same usages with complementary labels, stayed in the training folds. All reported numbers use word-level folds; on the Swedish development set the two are identical (one item per word).}
+
+```{r extra-stats, results="asis"}
+extra_sets <- tribble(~name, ~lang, ~label,
+  "dwug_de", "DE", "DWUG DE Sense (German)",
+  "axolotl_fi", "FI", "AXOLOTL'24 (Finnish)",
+  "semcor_en", "EN", "SemCor (English)")
+extra_stats <- extra_sets |> pmap(\(name, lang, label) {
+  g <- read_jsonl(file.path(root, "data/extra", name, lang, "subtask2.jsonl")) |>
+    map(\(r) tibble(word = r$word, label = r$label)) |> list_rbind()
+  pw <- g |> group_by(word) |> summarise(n = n(), prev = mean(label))
+  tibble(Set = label, Words = n_distinct(str_remove(pw$word, "#.*")), Items = nrow(pw),
+         `Usages/item` = median(pw$n), `Prevalence` = sprintf("%.2f [%.2f, %.2f]", median(pw$prev), min(pw$prev), max(pw$prev)))
+}) |> list_rbind()
+dev_s2 <- read_jsonl(file.path(root, "data/dev/SV/subtask2.jsonl")) |>
+  map(\(r) tibble(word = r$word, label = r$label)) |> list_rbind() |>
+  group_by(word) |> summarise(n = n(), prev = mean(label))
+bind_rows(tibble(Set = "Swedish dev (task)", Words = nrow(dev_s2), Items = nrow(dev_s2), `Usages/item` = median(dev_s2$n),
+                 Prevalence = sprintf("%.2f [%.2f, %.2f]", median(dev_s2$prev), min(dev_s2$prev), max(dev_s2$prev))),
+          extra_stats) |>
+  kable(format = "latex", booktabs = TRUE, linesep = "",
+        caption = "Subtask 2 evaluation sets: number of words and of (word, definition) items, median usages per item, and median [min, max] prevalence of the target sense.") |>
+  kable_styling(font_size = 7, latex_options = "hold_position")
+```
+
+**Protocol.** To avoid tuning on the data we report on, Subtask 1 hyper-parameters are
+selected on a random subset of synthetic English words and then applied unchanged to the
+Swedish development set. Subtask 2 rules that need labels are evaluated with
+leave-one-word-out cross-validation on the development set (Section \@ref(sec:s2)).
+
+**Evaluation.** All scores are computed with the official scorer released by the
+organisers. Subtask 1a is extended BCubed F1 [@amigo2009bcubed] averaged over words;
+Subtask 1b is a single Spearman correlation per language over all (word, consecutive
+period pair) items whose two periods have at least ten gold usages, computed on
+Jensen--Shannon distances; Subtask 2 is the positive-class F1 averaged over words.
+
+\draftnote{Observations about the official scorer: (1) it calls \texttt{bcubed.precision(gold, pred)}, so the reported BCubed precision and recall are swapped relative to \citet{amigo2009bcubed}; F is unaffected. (2) A system that predicts a constant sense distribution (e.g.\ one cluster per word) gets an undefined Spearman in 1b. (3) Assigning every usage to one cluster already reaches F$_{B^3}$ = 0.756 on the Swedish development set, because most words have a dominant sense; this is the baseline to beat in 1a.}
+
+**Hardware.** All experiments run on a 16-core CPU without GPU.
+
+# Results {#sec:results}
+
+## Subtask 2 {#sec:res-s2}
+
+```{r s2-data}
+unsup_rules <- c("kmeans2", "gmm2", "kde-valley")
+rules <- c(unsup_rules, "thr-lowo", "z-lowo", "platt-ef1-lowo", "thr-oracle")
+rule_re <- sprintf("^s2_(.+)_(%s)$", paste(rules, collapse = "|"))
+s2 <- results |> filter(str_starts(system, "s2_"), language == "SV") |>
+  mutate(scorer = str_match(system, rule_re)[, 2], rule = str_match(system, rule_re)[, 3])
+base_all1 <- results |> filter(system == "baseline:s2_all_one") |> pull(`2_f1`)
+base_rand <- results |> filter(system == "baseline:s2_random") |> pull(`2_f1`)
+families <- tribble(
+  ~family,                        ~scorers,
+  "Single scorers",               c("xll", "e5", "bge", "nli", "qwen"),
+  "Ensembles",                    c("xll+e5", "xll+e5+bge"),
+  "Seed propagation",             c(paste0("xllprop", c(3, 5, 10, 20)), paste0("xll+e5prop", c(5, 10))),
+  "Cluster-level labelling",      c(paste0("xllclu", c(0.2, 0.3, 0.4)), paste0("xll+e5clu", c(0.2, 0.3, 0.4)))
+) |> unnest(scorers) |> rename(scorer = scorers)
+s2_wide <- s2 |> filter(rule %in% rules) |> select(scorer, rule, `2_f1`) |>
+  pivot_wider(names_from = rule, values_from = `2_f1`) |>
+  inner_join(families, by = "scorer") |>
+  left_join(s2_auc |> filter(language == "SV") |> group_by(method) |> summarise(AUC = mean(auc)),
+            by = c("scorer" = "method")) |>
+  mutate(family = factor(family, unique(families$family)),
+         scorer = factor(scorer, families$scorer)) |>
+  arrange(family, scorer)
+
+# per-word F1 (stored by src.subtask2) and word-level bootstrap of the gain over all-ones
+per_word <- list.files(file.path(root, "results"), pattern = "^s2_.*\\.json$", full.names = TRUE) |>
+  map(\(f) { r <- fromJSON(f, simplifyVector = FALSE)
+    if (is.null(r$per_word$SV)) return(NULL)
+    tibble(system = r$system, word = names(r$per_word$SV$`2_f1`), f1 = unlist(r$per_word$SV$`2_f1`)) }) |>
+  list_rbind()
+all1_pw <- s2_scores |> filter(method == "xll", language == "SV") |> group_by(word) |>
+  summarise(f1_all1 = 2 * mean(gold) / (1 + mean(gold)))
+boot_gain <- function(sys, B = 5000) {
+  d <- per_word |> filter(system == sys) |> inner_join(all1_pw, by = "word") |> mutate(g = f1 - f1_all1)
+  set.seed(1); bs <- replicate(B, mean(sample(d$g, replace = TRUE)))
+  c(gain = mean(d$g), lo = unname(quantile(bs, .025)), hi = unname(quantile(bs, .975)))
+}
+```
+
+```{r s2-table, results="asis"}
+tab <- s2_wide |>
+  mutate(across(where(is.numeric), fmt3), scorer = as.character(scorer) |> str_replace_all("\\+", " + ")) |>
+  select(family, scorer, AUC, all_of(rules))
+counts <- table(tab$family)
+kbl <- tab |> select(-family) |>
+  kable(format = "latex", booktabs = TRUE, linesep = "", table.envir = "table*", position = "t",
+        col.names = c("Scorer", "AUC", "2-means", "GMM", "KDE", "thr", "z", "Platt-EF1", "oracle"),
+        caption = sprintf("Subtask 2 on the Swedish development set: mean per-word AUC of the scores and official F1 under each decision rule. 2-means, GMM, KDE valley: no labels; thr, z, Platt-EF1: leave-one-word-out; oracle: global threshold tuned on all ten words. Baselines: all-ones %.3f, random %.3f.", base_all1, base_rand)) |>
+  add_header_above(c(" " = 2, "No labels" = 3, "Leave-one-word-out" = 3, " " = 1)) |>
+  kable_styling(font_size = 8)
+start <- 1
+for (f in names(counts)[counts > 0]) {
+  kbl <- pack_rows(kbl, f, start, start + counts[[f]] - 1, latex_gap_space = "0.2em")
+  start <- start + counts[[f]]
+}
+kbl
+```
+
+```{r s2-best}
+best_unsup <- s2 |> filter(rule %in% unsup_rules) |> slice_max(`2_f1`, n = 1)
+best_km    <- s2 |> filter(rule == "kmeans2") |> slice_max(`2_f1`, n = 1)
+xll_auc <- s2_auc |> filter(method == "xll", language == "SV")
+nli_auc <- s2_auc |> filter(method == "nli", language == "SV")
+auc_of <- \(m) mean(s2_auc$auc[s2_auc$method == m & s2_auc$language == "SV"])
+gain_xll  <- boot_gain("s2_xll_kmeans2")
+gain_best <- boot_gain(best_unsup$system[1])
+```
+
+Table \@ref(tab:s2-table) summarises Subtask 2. Among single scorers, the XL-LEXEME
+definition similarity gives the best ranking (mean per-word AUC
+`r fmt3(auc_of("xll"))`), ahead of the retrieval embedders (e5 `r fmt3(auc_of("e5"))`,
+BGE-M3 `r fmt3(auc_of("bge"))`), the NLI cross-encoder (`r fmt3(auc_of("nli"))`) and
+`r if (any(s2_auc$method == "qwen")) paste0("the Qwen3 judge (", fmt3(auc_of("qwen")), ")") else "the LLM judge (TODO)"`.
+The best fully unsupervised configuration (`r best_unsup$scorer[1]` with `r best_unsup$rule[1]`) reaches
+F1 `r fmt3(best_unsup[["2_f1"]][1])` against `r fmt3(base_all1)` for labelling every usage
+as matching. A word-level bootstrap of the gain over the all-ones baseline gives
+`r sprintf("%+.3f [%.3f, %.3f]", gain_best["gain"], gain_best["lo"], gain_best["hi"])`
+(95\% interval) for this system, which was selected post hoc among
+`r nrow(s2_wide)` scorers and `r length(unsup_rules)` rules so its interval is optimistic, and
+`r sprintf("%+.3f [%.3f, %.3f]", gain_xll["gain"], gain_xll["lo"], gain_xll["hi"])` for
+plain XL-LEXEME similarity with 2-means: with ten development words, differences of a few points
+between our variants are well within the noise.
+
+```{r s2-auc, fig.cap="Per-word AUC of the Subtask 2 scorers on the Swedish development set. The dashed line marks chance level.", fig.height=2.3}
+s2_auc |>
+  filter(language == "SV", method %in% c("xll", "e5", "bge", "nli", "qwen")) |>
+  mutate(word = fct_reorder(word, auc, .fun = max)) |>
+  ggplot(aes(auc, word, colour = method, shape = method)) +
+  geom_vline(xintercept = 0.5, linetype = "dashed", colour = "grey50") +
+  geom_point(size = 1.6) +
+  scale_colour_manual(values = c(xll = "#1b6ca8", e5 = "#e08a1e", bge = "#3a9e6a",
+                                 nli = "#9a9a9a", qwen = "#b04a8f")) +
+  labs(x = "AUC", y = NULL, colour = NULL, shape = NULL) +
+  theme_minimal(base_size = 7) + theme(legend.position = "top")
+```
+
+Per word (Figure \@ref(fig:s2-auc)), the picture is very uneven: the definition
+similarity is almost perfect for some words
+(`r paste(xll_auc |> slice_max(auc, n = 3) |> pull(word), collapse = ", ")`) and
+below chance for others
+(`r paste(xll_auc |> filter(auc < 0.5) |> pull(word), collapse = ", ")`).
+
+```{r xll-sanity}
+sanity <- read_csv(file.path(root, "results/analysis/xll_sanity_SV.csv"), show_col_types = FALSE)
+```
+
+\draftnote{Finding: usage--usage similarity is much more reliable than usage--definition similarity. Over all pairs of development usages of the same word, XL-LEXEME separates same-sense from different-sense pairs with a mean AUC of `r fmt3(mean(sanity$auc_same_vs_diff))` (gold Subtask 1 labels; pairs sharing at least one sense count as same-sense). This motivated the two scorers that use the definition only to locate the sense and then rely on usage--usage similarity: seed propagation and cluster-level labelling. Seed propagation gives small, inconsistent gains; the bottleneck seems to be words whose definition does not retrieve correct seeds in the first place. Cluster-level labelling gives the best unsupervised F1, but the gain depends on the clustering threshold and is within the bootstrap noise. This analysis also serves as a functional check of our XL-LEXEME re-implementation (a direct comparison with the original package is still pending).}
+
+\draftnote{Finding: the scorers are complementary at the word level (Figure \ref{fig:s2-auc}). e5 is clearly better than XL-LEXEME exactly on the words where XL-LEXEME is below chance (\emph{fru}, \emph{kvinna}, \emph{skär}), and much worse where XL-LEXEME is near-perfect (\emph{exportera}, \emph{suga}). Averaging scores z-normalised over the whole language, however, does not help on average: it lowers the best words more than it raises the worst. A per-word choice of scorer would need a label-free reliability signal, which we do not have yet.}
+
+\draftnote{Negative results: the zero-shot NLI cross-encoder and the retrieval embedders do not beat the all-ones baseline under 2-means, although e5 has some ranking ability (AUC above 0.6). Possible reasons: the glosses are short, Swedish, and dictionary-style, unlike the queries/documents these models were trained on, and our query template is untuned. The Qwen3-1.7B judge is only marginally better than NLI (mean AUC `r fmt3(auc_of("qwen"))`): its yes/no probabilities are poorly calibrated across words (e.g.\ it answers \emph{No} to almost every usage of \emph{motiv} although it ranks them well), and a model of this size likely has limited competence in Swedish lexicography. It is also by far the slowest scorer on CPU (about 0.8 prompts/s, i.e.\ 40 minutes for the development set). NLI is about three times slower than XL-LEXEME.}
+
+### Decision rules {-}
+
+```{r s2-rules}
+pw_rule <- per_word |>
+  mutate(scorer = str_match(system, rule_re)[, 2], rule = str_match(system, rule_re)[, 3]) |>
+  filter(!is.na(rule), scorer %in% families$scorer)
+rule_vs_km <- s2 |> filter(rule %in% c(unsup_rules, "platt-ef1-lowo"), scorer %in% families$scorer) |>
+  select(scorer, rule, `2_f1`) |> pivot_wider(names_from = rule, values_from = `2_f1`)
+wins <- \(r) sum(rule_vs_km[[r]] > rule_vs_km$kmeans2)
+mdiff <- \(r) mean(rule_vs_km[[r]] - rule_vs_km$kmeans2)
+paired_boot <- function(sc, r1, r2, B = 5000) {
+  d <- pw_rule |> filter(scorer == sc, rule %in% c(r1, r2)) |> select(word, rule, f1) |>
+    pivot_wider(names_from = rule, values_from = f1) |> mutate(g = .data[[r1]] - .data[[r2]])
+  set.seed(1); bs <- replicate(B, mean(sample(d$g, replace = TRUE)))
+  c(gain = mean(d$g), lo = unname(quantile(bs, .025)), hi = unname(quantile(bs, .975)))
+}
+kde_xll <- paired_boot("xll", "kde-valley", "kmeans2")
+kde_bw  <- read_csv(file.path(root, "results/analysis/s2_kde_bw_SV.csv"), show_col_types = FALSE) |>
+  filter(method %in% families$scorer)
+bw_xll  <- kde_bw |> filter(method == "xll")
+ceiling <- read_csv(file.path(root, "results/analysis/s2_ceiling_SV.csv"), show_col_types = FALSE)
+ceil_of <- \(m) mean(ceiling$f1_ceiling[ceiling$method == m])
+nsc <- nrow(rule_vs_km)
+f1_of <- \(sc, r) s2$`2_f1`[which(s2$scorer == sc & s2$rule == r)]
+```
+
+Since several words have a good ranking but a poor F1, we looked at the decision rule
+separately. With a threshold chosen per word on the gold labels, plain XL-LEXEME
+similarity would reach a mean F1 of `r fmt3(ceil_of("xll"))`, far above the
+`r fmt3(f1_of("xll", "kmeans2"))` obtained with 2-means: the rule loses more than the
+choice among our scorers gains. The KDE valley beats 2-means for `r wins("kde-valley")`
+of the `r nsc` scorers (mean difference `r sprintf("%+.3f", mdiff("kde-valley"))`), the
+Gaussian mixture for `r wins("gmm2")` (`r sprintf("%+.3f", mdiff("gmm2"))`), and the
+calibrated expected-F1 rule, which uses labels from the other words, for
+`r wins("platt-ef1-lowo")` (`r sprintf("%+.3f", mdiff("platt-ef1-lowo"))`). For plain
+XL-LEXEME, the paired word-level bootstrap of KDE valley minus 2-means is
+`r sprintf("%+.3f [%.3f, %.3f]", kde_xll["gain"], kde_xll["lo"], kde_xll["hi"])`.
+The KDE rule is, however, sensitive to the bandwidth: for XL-LEXEME, multiplying Scott's
+bandwidth by `r paste(bw_xll$bw, collapse = ", ")` gives F1
+`r paste(fmt3(bw_xll$f1), collapse = ", ")`. Narrower kernels help most XL-LEXEME-based
+scorers (best multiplier below 1 for
+`r kde_bw |> filter(str_detect(method, "^xll")) |> group_by(method) |> slice_max(f1, n = 1, with_ties = FALSE) |> ungroup() |> summarise(sum(bw < 1)) |> pull()`
+of `r n_distinct(kde_bw$method[str_detect(kde_bw$method, "^xll")])`), but hurt the
+retrieval embedders, whose score densities become spuriously multimodal. We keep Scott's
+rule, since tuning the bandwidth on ten words would just be another threshold fitted to
+the development set.
+
+```{r s2-sd}
+sd_f1 <- \(sc, r) fmt3(results$`2_f1`[results$system == sprintf("s2_%s_%s", sc, r) & results$language == "SV"])
+sd_wins <- \(r) { d <- s2 |> filter(rule == "kmeans2", scorer %in% families$scorer) |> select(scorer, km = `2_f1`) |>
+  mutate(x = map_dbl(scorer, \(sc) { v <- results$`2_f1`[results$system == sprintf("s2_%s_%s", sc, r) & results$language == "SV"]; if (length(v)) v else NA_real_ }))
+  c(wins = sum(d$x > d$km, na.rm = TRUE), n = sum(!is.na(d$x)), diff = mean(d$x - d$km, na.rm = TRUE)) }
+w_nexp <- sd_wins("nexp-ef1"); w_nn <- sd_wins("nn-ef1")
+```
+
+The score-distributional mixtures do not help either: the normal--exponential model
+beats 2-means for `r w_nexp["wins"]` of `r w_nexp["n"]` scorers (mean difference
+`r sprintf("%+.3f", w_nexp["diff"])`; XL-LEXEME `r sd_f1("xll", "nexp-ef1")`) and the
+two-normal control for `r w_nn["wins"]` (`r sprintf("%+.3f", w_nn["diff"])`).
+
+\draftnote{Score-distributional mixtures: our first implementation selected the restart with the highest likelihood and had no bounds on the spread of the components; it was very unstable (mean F1 for XL-LEXEME between 0.13 and 0.47 depending on the random seed and the number of restarts), because with 100--300 scores per word the likelihood is maximised by degenerate fits in which one component collapses onto a few scores. Bounding the spreads to at least 2\% of the score range and selecting restarts by $\chi^2$, as @arampatzis2009stop do, makes the rule stable (within 0.01 across seeds and 12 vs.\ 50 restarts) but not better than 2-means. The model was designed for retrieval, where the non-relevant scores of thousands of documents decay roughly exponentially from the bottom; our usages are all ``retrieved'' (every usage of the word), and the non-matching ones are spread over the whole range, often with a mode in the middle. Whether the exponential or a second normal is used makes little difference on average. The mixtures do comparatively well on cluster-level scores (e.g.\ \texttt{xllclu0.2}: `r sd_f1("xllclu0.2", "nexp-ef1")` normal--exponential, `r sd_f1("xllclu0.2", "nn-ef1")` two normals, against `r sd_f1("xllclu0.2", "kmeans2")` for 2-means), which take only a handful of distinct values per word; this is in line with the other rules that beat 2-means on these scorers (GMM, KDE) and is again one of many post-hoc comparisons.}
+
+\draftnote{What the KDE valley actually does: with Scott's bandwidth the score density of most words is unimodal or only weakly bimodal, so the rule labels (almost) every usage as matching unless there is a clear valley. With plain XL-LEXEME it predicts at least 89\% positives for 7 of the 10 words, and with e5 it reproduces the all-ones baseline. Its average gain over 2-means therefore comes mostly from falling back to all-ones on words where the scorer has no ranking ability (\emph{kvinna}, \emph{skär}, \emph{förort}: AUC $\le$ 0.54), not from placing the boundary better; it is a conservative rule rather than a better estimator of the boundary. Narrower kernels find more valleys and raise F1 for XL-LEXEME, which suggests that real bimodality is there but is smoothed away. It does not help where 2-means fails because the two groups differ in spread: for \emph{suga} (AUC 0.97) the matching usages form a tight high-scoring group (XL-LEXEME cosine mostly 0.89--0.96) while the others spread from 0.03 to 0.94; 2-means cuts inside the spread-out group (F1 0.39), KDE sees a single mode (F1 0.31), and only the calibrated expected-F1 rule, which brings the prevalence information of the other words, recovers it (F1 0.70; a per-word oracle threshold gives 0.87). The Gaussian mixture should in principle model unequal spreads, but in 1-D with skewed, heavy-tailed groups it often fits one component to the tail. Otsu's method was also tried and is numerically equivalent to 2-means (within 0.002), so it is not reported. Where the matching sense is rare and its usages are not the highest-scoring ones (\emph{fröken}, \emph{herre}: the top-ranked usages are mostly non-matching), no score-only rule helps; the limit there is the scorer.}
+
+\draftnote{Per-word F1 is low for words whose target sense is rare (e.g.\ \emph{fröken}, \emph{herre}: under 8\% of usages), even when the ranking is good (AUC $\approx$ 0.8). Leave-one-word-out thresholds on z-normalised scores are clearly worse than on raw scores, because z-normalisation removes exactly the information about how prevalent the sense is; for the same reason the Platt calibration is fitted on raw, not z-normalised, scores (on z-scores it was worse than 2-means for most scorers in a preliminary run).}
+
+### Calibration and prevalence estimation {-}
+
+```{r s2-calib}
+calib_sys <- c(sprintf("s2_lr%s_%s", rep(c("X", "A"), each = 4), c("p05", "ef1", "sld", "cck")),
+               sprintf("s2_q-%s-%s_lowo", rep(c("sld", "acc", "hdy"), 3), rep(c("xll", "xllclu0.3", "xllprop5"), each = 3)))
+calib <- results |> filter(system %in% calib_sys, language == "SV") |> select(system, f1 = `2_f1`)
+cf <- \(sy) fmt3(calib$f1[calib$system == sy])
+prev <- read_csv(file.path(root, "results/analysis/s2_prevalence_SV.csv"), show_col_types = FALSE) |>
+  mutate(ae = abs(est - gold))
+prev_mae <- prev |> group_by(method) |> summarise(mae = mean(ae), extreme = mean(est <= 0.011 | est >= 0.989))
+pm <- \(m) fmt3(prev_mae$mae[prev_mae$method == m])
+pw_calib <- per_word |> filter(system %in% c("s2_lrX_ef1", "s2_xll_platt-ef1-lowo")) |>
+  select(system, word, f1) |> pivot_wider(names_from = system, values_from = f1)
+pwc <- \(w, sy) fmt3(pw_calib[[sy]][pw_calib$word == w])
+```
+
+```{r s2-calib-table, results="asis"}
+calib |>
+  mutate(family = if_else(str_starts(system, "s2_lr"), "Feature-based LR", "Quantification"),
+         score  = if_else(family == "Feature-based LR", str_match(system, "s2_(lr[XA])_")[, 2],
+                          str_match(system, "s2_q-[a-z]+-(.+)_lowo")[, 2]),
+         rule   = if_else(family == "Feature-based LR", str_match(system, "_(p05|ef1|sld|cck)$")[, 2],
+                          str_match(system, "s2_q-([a-z]+)-")[, 2])) |>
+  select(score, rule, f1) |>
+  pivot_wider(names_from = rule, values_from = f1) |>
+  select(score, p05, ef1, sld, cck, acc, hdy) |>
+  mutate(across(where(is.numeric), fmt3)) |>
+  mutate(across(everything(), \(x) replace_na(x, "--"))) |>
+  kable(format = "latex", booktabs = TRUE, linesep = "",
+        col.names = c("Input", "$p\\geq.5$", "EF1", "SLD", "CC-$k$", "ACC", "HDy"), escape = FALSE,
+        caption = "Subtask 2 F1 (Swedish dev, leave-one-word-out) of the feature-based logistic regressions (lrX: XL-LEXEME features; lrA: all scorers) and of the quantification rules applied to a single score. EF1: expected-F1 top-$k$; SLD: EM prior re-estimation then EF1; CC-$k$: top $\\mathrm{round}(\\bar p n)$; ACC: adjusted classify-and-count prevalence, top $\\mathrm{round}(\\hat\\pi n)$; HDy: HDy prevalence, KDE posteriors, EF1.") |>
+  kable_styling(font_size = 7, latex_options = "hold_position")
+```
+
+Neither family improves on the simpler rules (Table \@ref(tab:s2-calib-table)). The best
+feature-based configuration (`lrX` with the expected-F1 rule, `r cf("s2_lrX_ef1")`) is
+below the Platt rule on the raw XL-LEXEME score alone
+(`r fmt3(f1_of("xll", "platt-ef1-lowo"))`), and adding the other scorers does not help
+(`r cf("s2_lrA_ef1")`). The quantification rules are clearly worse: the estimated
+prevalences are far from the gold ones (mean absolute error `r pm("sld-xll")` for SLD,
+`r pm("acc-xll")` for ACC and `r pm("hdy-xll")` for HDy on the XL-LEXEME score, against
+`r pm("lrA-cc")` for simply averaging the probabilities of `lrA`), and SLD ends at the
+boundary of the allowed range (1\% or 99\%) for
+`r scales::percent(prev_mae$extreme[prev_mae$method == "sld-xll"])` of the words.
+
+\draftnote{Why quantification fails here: SLD, ACC and HDy all assume prior shift, i.e.\ that the class-conditional score distributions $p(s \mid y)$ are the same in every word and only the class proportions change. With usage--definition similarities this is false: the whole score scale moves from word to word (e.g.\ matching usages of \emph{motiv} score lower than non-matching usages of other words), so the estimators attribute scale differences to prevalence and EM runs to the boundary. Within-word features (rank, z-score) remove the scale shift but also remove the prevalence signal, so they cannot fix this either; the logistic regression in fact gives them negative weights next to the raw score. A usable prevalence estimate would need scores whose class-conditional distributions are comparable across words, which is a property of the scorer, not of the decision rule.}
+
+\draftnote{The feature-based regression is unstable across words, as expected from fitting on nine words: it reaches the per-word oracle on \emph{suga} (`r pwc("suga", "s2_lrX_ef1")` vs `r pwc("suga", "s2_xll_platt-ef1-lowo")` for the Platt rule) but collapses on \emph{dumpa} (`r pwc("dumpa", "s2_lrX_ef1")` vs `r pwc("dumpa", "s2_xll_platt-ef1-lowo")`). With ten development words we cannot fit more than a handful of parameters reliably; this is a further argument for building additional evaluation data (e.g.\ from the synthetic English set) before investing in supervised calibration. The single-score Platt + expected-F1 rule remains the most robust labelled rule.}
+
+### Beyond the Swedish development set {-}
+
+```{r s2-xs}
+xs_sets <- c(SV = "", DE = "_dwug_de", FI = "_axolotl_fi", EN = "_semcor_en")
+xs_methods <- c("xll", "e5", "bge", "xll+e5", "xllprop5", "xllclu0.2", "xllclu0.3", "xllclu0.4")
+xs_rules <- c(unsup_rules, "nexp-ef1", "nn-ef1", "thr-lowo", "z-lowo", "platt-ef1-lowo", "thr-oracle")
+xs_f1 <- expand_grid(language = names(xs_sets), scorer = xs_methods, rule = xs_rules) |>
+  mutate(system = sprintf("s2_%s_%s%s", scorer, rule, xs_sets[language])) |>
+  inner_join(results |> select(system, language, f1 = `2_f1`), by = c("system", "language"))
+xs_auc <- s2_auc |> filter(method %in% xs_methods, language %in% names(xs_sets)) |>
+  group_by(scorer = method, language) |> summarise(auc = mean(auc, na.rm = TRUE), .groups = "drop")
+# all-ones baseline per item: F1 = 2p / (1 + p)
+xs_all1 <- s2_scores |> filter(method == "xll", language %in% names(xs_sets)) |>
+  group_by(language, word) |> summarise(p = mean(gold), .groups = "drop") |>
+  group_by(language) |> summarise(all1 = mean(2 * p / (1 + p)), items = n())
+a1 <- \(L) xs_all1$all1[xs_all1$language == L]
+xf <- \(sc, r, L) xs_f1$f1[xs_f1$scorer == sc & xs_f1$rule == r & xs_f1$language == L]
+# per-item F1 of the extra sets; bootstrap resamples lemmas (the items of one word share usages)
+xs_pw <- function(sys, L) {
+  r <- fromJSON(file.path(root, "results", paste0(sys, xs_sets[[L]], ".json")), simplifyVector = FALSE)$per_word[[L]]$`2_f1`
+  tibble(item = names(r), f1 = unlist(r))
+}
+xs_boot <- function(L, s1, s2 = NULL, B = 5000) {
+  d <- xs_pw(s1, L)
+  d$g <- if (is.null(s2)) d$f1 - (s2_scores |> filter(method == "xll", language == L) |> group_by(word) |>
+                                 summarise(a = 2 * mean(gold) / (1 + mean(gold))) |> deframe())[d$item]
+         else d$f1 - deframe(xs_pw(s2, L))[d$item]
+  gl <- split(d$g, str_remove(d$item, "#.*"))
+  set.seed(1); bs <- replicate(B, mean(unlist(sample(gl, replace = TRUE))))
+  c(gain = mean(d$g), lo = unname(quantile(bs, .025)), hi = unname(quantile(bs, .975)))
+}
+bci <- \(x) sprintf("%+.3f [%.3f, %.3f]", x["gain"], x["lo"], x["hi"])
+xs_gain_all1 <- map(set_names(names(xs_sets)), \(L) xs_boot(L, "s2_xll_kmeans2"))
+xs_diff <- \(s1, s2) map(set_names(names(xs_sets)), \(L) xs_boot(L, s1, s2))
+d_platt <- xs_diff("s2_xll_platt-ef1-lowo", "s2_xll_kmeans2")
+d_kde   <- xs_diff("s2_xll_kde-valley", "s2_xll_kmeans2")
+d_clu   <- xs_diff("s2_xllclu0.3_kmeans2", "s2_xll_kmeans2")
+d_prop  <- xs_diff("s2_xllprop5_kmeans2", "s2_xll_kmeans2")
+# agreement of the rankings across sets (Kendall tau between pairs of sets)
+tau_pairs <- function(w) { cm <- cor(w[names(xs_sets)], method = "kendall"); cm[upper.tri(cm)] }
+tau_scorer <- tau_pairs(xs_f1 |> filter(rule == "kmeans2") |> select(scorer, language, f1) |>
+                          pivot_wider(names_from = language, values_from = f1))
+tau_scorer_auc <- tau_pairs(xs_auc |> pivot_wider(names_from = language, values_from = auc))
+tau_rule <- tau_pairs(xs_f1 |> filter(rule != "thr-oracle") |> group_by(rule, language) |> summarise(f1 = mean(f1), .groups = "drop") |>
+                        pivot_wider(names_from = language, values_from = f1))
+best_rule <- xs_f1 |> filter(rule != "thr-oracle") |> group_by(rule, language) |> summarise(f1 = mean(f1), .groups = "drop") |>
+  group_by(language) |> slice_max(f1, n = 1) |> deframe()
+xs_rule_mean <- \(r, L) mean(xs_f1$f1[xs_f1$rule == r & xs_f1$language == L])
+xll_hard <- s2_auc |> filter(method == "xll", language %in% names(xs_sets)) |>
+  group_by(language) |> summarise(below = mean(auc < 0.5), weak = mean(auc < 0.65))
+xh <- \(L, col) pct(xll_hard[[col]][xll_hard$language == L])
+xs_prev <- s2_scores |> filter(method == "xll", language %in% names(xs_sets)) |>
+  group_by(language, word) |> summarise(p = mean(gold), .groups = "drop") |>
+  group_by(language) |> summarise(p = median(p)) |> deframe() |> as.list()
+pct <- \(x) scales::percent(x, 1)
+```
+
+```{r s2-xs-table, results="asis"}
+xs_cols <- c("auc", "kmeans2", "platt-ef1-lowo")
+xs_auc |> rename(value = auc) |> mutate(col = "auc") |>
+  bind_rows(xs_f1 |> filter(rule %in% xs_cols) |> select(scorer, language, value = f1, col = rule)) |>
+  mutate(col = paste(language, col), scorer = factor(scorer, xs_methods)) |>
+  select(scorer, col, value) |>
+  pivot_wider(names_from = col, values_from = value) |>
+  select(scorer, all_of(as.vector(outer(names(xs_sets), xs_cols, paste) |> t()))) |>
+  arrange(scorer) |>
+  bind_rows(tibble(scorer = "all-ones", !!!set_names(as.list(xs_all1$all1[match(names(xs_sets), xs_all1$language)]),
+                                                     paste(names(xs_sets), "kmeans2")))) |>
+  mutate(across(where(is.numeric), fmt3), across(everything(), \(x) replace_na(as.character(x), "")),
+         scorer = str_replace_all(scorer, "\\+", " + ")) |>
+  kable(format = "latex", booktabs = TRUE, linesep = "", table.envir = "table*", position = "t",
+        col.names = c("Scorer", rep(c("AUC", "2-means", "Platt-EF1"), length(xs_sets))),
+        caption = "Subtask 2 scorers on the Swedish development set and the three additional sets: mean per-item AUC, and F1 with 2-means (no labels) and with Platt-EF1 (labels of the other words). The last row is the all-ones baseline.") |>
+  add_header_above(c(" " = 1, set_names(rep(3, length(xs_sets)),
+                                        sprintf("%s (%d items)", names(xs_sets), xs_all1$items[match(names(xs_sets), xs_all1$language)])))) |>
+  kable_styling(font_size = 7) |>
+  row_spec(length(xs_methods), extra_latex_after = "\\midrule")
+```
+
+The additional sets (Table \@ref(tab:s2-xs-table)) confirm the ranking of the base
+scorers and little else. XL-LEXEME has the highest AUC of the three single scorers in
+every set, ahead of e5 and then BGE-M3 (Kendall $\tau$ between the AUC rankings of all
+`r length(xs_methods)` scorers in two sets: `r fmt3(min(tau_scorer_auc))`--`r fmt3(max(tau_scorer_auc))`).
+Its gain over the all-ones baseline with 2-means, however, varies a lot by set:
+`r bci(xs_gain_all1$DE)` on German, `r bci(xs_gain_all1$EN)` on English and only
+`r bci(xs_gain_all1$FI)` on Finnish (95\% intervals from a bootstrap over words), against
+`r bci(xs_gain_all1$SV)` on Swedish. The Finnish set is the hardest: XL-LEXEME is below
+chance for `r xh("FI", "below")` of its items and below an AUC of 0.65 for
+`r xh("FI", "weak")` (German: `r xh("DE", "below")` and `r xh("DE", "weak")`).
+
+The refinements that looked promising on Swedish do not transfer. Cluster-level labelling
+(`xllclu0.3`) was the best unsupervised scorer on the development set
+(`r bci(d_clu$SV)` over plain XL-LEXEME with 2-means), but on German, Finnish and English the difference is
+`r bci(d_clu$DE)`, `r bci(d_clu$FI)` and `r bci(d_clu$EN)`;
+seed propagation (`xllprop5`) gives small positive differences everywhere
+(`r paste(map_chr(c("DE", "FI", "EN"), \(L) sprintf("%+.3f", d_prop[[L]]["gain"])), collapse = ", ")`)
+whose intervals all include zero on the additional sets. Among the decision rules, the KDE
+valley, which beat 2-means on Swedish, is worse or equal on the other three sets
+(`r paste(map_chr(c("DE", "FI", "EN"), \(L) sprintf("%+.3f", d_kde[[L]]["gain"])), collapse = ", ")`
+for XL-LEXEME), and the non-oracle rule that is best on average over the scorers changes from set to
+set (`r paste(sprintf("%s: %s", names(best_rule), best_rule), collapse = "; ")`).
+The ranking of the non-oracle rules is only weakly consistent across sets (Kendall $\tau$
+`r fmt3(min(tau_rule))`--`r fmt3(max(tau_rule))`). The calibrated Platt-EF1 rule tends to help where senses are rare: it is above 2-means for XL-LEXEME on Finnish and English
+(`r bci(d_platt$FI)`, `r bci(d_platt$EN)`) and loses on German (`r bci(d_platt$DE)`).
+z-normalised leave-one-word-out thresholds, the worst rule on Swedish
+(`r fmt3(xs_rule_mean("z-lowo", "SV"))` averaged over scorers), are the best on German
+(`r fmt3(xs_rule_mean("z-lowo", "DE"))`).
+
+\draftnote{Reading of the cross-set comparison: with ten Swedish words, every choice beyond ``XL-LEXEME definition similarity'' was within noise, and the additional sets show that most of these choices were indeed fitted to the development set. What carries over is the scorer: XL-LEXEME $>$ e5 $>$ BGE-M3 everywhere, and averaging the z-scores of XL-LEXEME and e5 raises the AUC slightly on Swedish and German but lowers the 2-means F1 in all four sets. The decision rule matters less than on Swedish and its best choice depends on the set: German has more balanced prevalences (median prevalence of the target sense `r fmt3(xs_prev$DE)` against `r fmt3(xs_prev$SV)`, `r fmt3(xs_prev$FI)` and `r fmt3(xs_prev$EN)` for Swedish, Finnish and English), which favours prevalence-free rules (2-means, z-thresholds), while Finnish and English have many rare senses, which favours the calibrated rule that carries prevalence information from other words. Since the Swedish test words should resemble the development words in genre and prevalence, a candidate for submission is XL-LEXEME with Platt-EF1 fitted on all labelled items (Swedish dev plus the three extra sets); this is not yet evaluated. The main lever for improving Subtask 2 is the scorer, not the rule: even a global threshold tuned on the gold labels of the whole set gives XL-LEXEME only `r fmt3(xf("xll", "thr-oracle", "FI"))` on Finnish and `r fmt3(xf("xll", "thr-oracle", "EN"))` on English.}
+
+```{r s2-pool}
+pool_rows <- tribble(~sys, ~label, ~group,
+  "s2_xll_kmeans2", "XL-LEXEME, 2-means", "Per set",
+  "s2_xll_platt-ef1-lowo", "XL-LEXEME, Platt-EF1", "Per set",
+  "s2_xllprop5_platt-ef1-lowo", "xllprop5, Platt-EF1", "Per set",
+  "s2_pool-platt-xll_pool", "XL-LEXEME, Platt", "All sets",
+  "s2_pool-platt-xllprop5_pool", "xllprop5, Platt", "All sets",
+  "s2_pool-platt-xllclu0.2_pool", "xllclu0.2, Platt", "All sets",
+  "s2_pool-word-xll_pool", "XL-LEXEME, word features", "All sets",
+  "s2_pool-word-xllprop5_pool", "xllprop5, word features", "All sets",
+  "s2_pool-multi_pool", "XL-LEXEME + xllclu0.2 + e5", "All sets",
+  "s2_pool-platt-xll_xset", "XL-LEXEME, Platt", "Other languages only",
+  "s2_pool-platt-xllprop5_xset", "xllprop5, Platt", "Other languages only",
+  "s2_pool-word-xll_xset", "XL-LEXEME, word features", "Other languages only",
+  "s2_pool-multi_xset", "XL-LEXEME + xllclu0.2 + e5", "Other languages only")
+pool_tab <- pool_rows |> mutate(f = map(sys, \(s) map_dbl(set_names(names(xs_sets)), \(L) {
+    x <- results$`2_f1`[results$system == paste0(s, xs_sets[[L]]) & results$language == L]; if (length(x)) x else NA_real_ }))) |>
+  unnest_wider(f) |> mutate(Mean = rowMeans(pick(all_of(names(xs_sets)))))
+pf <- \(s, L) pool_tab[[L]][pool_tab$sys == s]
+d_pool_x  <- xs_diff("s2_pool-platt-xll_xset", "s2_xll_platt-ef1-lowo")
+d_pool_px <- xs_diff("s2_pool-platt-xllprop5_xset", "s2_xll_platt-ef1-lowo")
+```
+
+```{r s2-pool-table, results="asis"}
+pool_tab |> select(label, all_of(names(xs_sets)), Mean) |>
+  mutate(across(where(is.numeric), fmt3)) |>
+  kable(format = "latex", booktabs = TRUE, linesep = "", col.names = c("", names(xs_sets), "Mean"),
+        caption = "Subtask 2 F1 with calibration fitted on all labelled sets (expected-F1 top-$k$ decision; the held-out lemma is always excluded from training). Per set: rules of Table \\ref{tab:s2-xs-table}, fitted on the other words of the same set. Other languages only: no labels of the target language are used.", escape = FALSE) |>
+  kable_styling(font_size = 7, latex_options = "hold_position") |>
+  pack_rows(index = table(factor(pool_tab$group, unique(pool_tab$group))))
+```
+
+**Calibration on all labelled sets.** With the additional sets, the calibration can be
+fitted on `r sum(xs_all1$items)` items instead of nine Swedish words. We fit it either on
+all four sets (excluding the held-out lemma) or on the other three languages only, which
+is the situation of the five task languages without development data. Each item gets the
+same total weight. Besides the pooled Platt calibration on the raw score, we try a
+logistic regression with the word-level features of Section \@ref(sec:res-s2) (within-word
+rank, z-score, gap to the maximum, and the mean and standard deviation of the word's
+scores), which can now be fitted on many words, and the same features for three scorers.
+Table \@ref(tab:s2-pool-table) shows that more training data changes little. The best
+configuration, the pooled Platt calibration of seed-propagation scores, is
+`r fmt3(pf("s2_pool-platt-xllprop5_pool", "Mean"))` on average over the four sets, against
+`r fmt3(pf("s2_xll_platt-ef1-lowo", "Mean"))` for the per-set Platt rule on XL-LEXEME; its
+difference to that rule, fitted without any label of the target language, is
+`r paste(map_chr(names(xs_sets), \(L) sprintf("%s %s", L, bci(d_pool_px[[L]]))), collapse = "; ")`.
+The word-level features and the extra scorers do not help consistently. One result is useful
+nonetheless: a Platt calibration fitted on other languages is as
+good as one fitted on the target language (XL-LEXEME, other languages only minus per set:
+`r paste(map_chr(names(xs_sets), \(L) sprintf("%+.3f", d_pool_x[[L]]["gain"])), collapse = ", ")`
+for `r paste(names(xs_sets), collapse = ", ")`), so the labelled rule can be used for all six task
+languages.
+
+\draftnote{Procedure: \texttt{src/s2\_pooled.py}; folds hold out the whole lemma; the logistic regression uses standardised features and the default L2 penalty ($C=1$), not tuned. Since the per-set rules and the pooled ones differ by about a point on average and every interval includes zero, the choice between them for the submission should be made on robustness, not on these numbers: the cross-language Platt calibration needs no labels in the test language and is the most stable option we have. The ceiling of any rule on these scores is low (Table \ref{tab:s2-xs-table}, oracle threshold), so further gains have to come from the scorer.}
+
+```{r s2-head}
+head_auc <- \(m, L) mean(s2_auc$auc[s2_auc$method == m & s2_auc$language == L], na.rm = TRUE)
+head_f1 <- \(s, L) { x <- results$`2_f1`[results$system == paste0(s, xs_sets[[L]]) & results$language == L]; if (length(x)) x else NA_real_ }
+hsweep <- read_csv(file.path(root, "results/analysis/s2_head_sweep.csv"), show_col_types = FALSE)
+hs <- hsweep |> group_by(features, C) |> summarise(mean = mean(auc), sv = auc[lang == "SV"], .groups = "drop")
+xll_mean_auc <- mean(map_dbl(names(xs_sets), \(L) head_auc("xll", L)))
+hs_best <- hs |> slice_max(mean, n = 1, with_ties = FALSE)
+hl <- \(m) paste(map_chr(names(xs_sets), \(L) sprintf("%s %s", L, fmt3(head_auc(m, L)))), collapse = ", ")
+```
+
+**A trained matching head.** Since the rule cannot be improved much, we tried to improve
+the scorer with the labelled pairs: a logistic regression on the frozen XL-LEXEME vectors
+of the usage $u$ and the definition $d$ (features $u \odot d$, whose sum is the cosine;
+$(u - \bar u_w) \odot d$ with the word's mean usage $\bar u_w$; $|u - d|$; the cosine and its
+within-word z-score), trained on the other three languages or on all sets with
+lemma-grouped folds, with a fixed L2 penalty ($C = 0.05$). The head improves the ranking on
+Swedish but not elsewhere: mean per-item AUC `r hl("headx")` when trained on the other
+languages, against `r hl("xll")` for the cosine. Training on all sets
+(`r hl("headp")`) does not change this. Varying the penalty and the feature subset shows
+why (`src/s2_head.py --sweep`): with strong regularisation every variant falls back to the
+cosine (best mean AUC over the four sets `r fmt3(hs_best$mean)`, against
+`r fmt3(xll_mean_auc)` for the cosine), and weaker regularisation raises the Swedish AUC (up to
+`r fmt3(max(hs$sv))`) while lowering it on the other sets. The dimensions it learns are
+specific to the training languages and data, and the Swedish gain cannot be selected
+without looking at Swedish labels.
+
+\draftnote{Reading: a linear reweighting of frozen XL-LEXEME dimensions does not transfer across languages and resources; the cosine is already close to the best linear function of these vectors. The Swedish gain with weak regularisation is tempting but would mean tuning $C$ on the ten development words. Improving the scorer therefore needs a different representation (more context, other models, or fine-tuning the encoder on definition matching), the cheapest of which on CPU is to encode the few hundred definitions differently; fine-tuning belongs to the GPU phase. Under 2-means the head is better than the cosine on Swedish (`r fmt3(head_f1("s2_headx_kmeans2", "SV"))` vs `r fmt3(head_f1("s2_xll_kmeans2", "SV"))`) and worse on the other sets (DE `r fmt3(head_f1("s2_headx_kmeans2", "DE"))` vs `r fmt3(head_f1("s2_xll_kmeans2", "DE"))`, FI `r fmt3(head_f1("s2_headx_kmeans2", "FI"))` vs `r fmt3(head_f1("s2_xll_kmeans2", "FI"))`, EN `r fmt3(head_f1("s2_headx_kmeans2", "EN"))` vs `r fmt3(head_f1("s2_xll_kmeans2", "EN"))`).}
+
+### Scorers as agents {-}
+
+```{r s2-agents}
+agent_sets <- c(SV = "", DE = "_dwug_de", FI = "_axolotl_fi", EN = "_semcor_en")
+ag_methods <- c(xll = "XL-LEXEME", e5 = "e5", bge = "BGE-M3", `ag3-zmean` = "Mean of z-scores",
+                `ag3-sml` = "Spectral meta-learner", `ag3-best` = "Per-word selection",
+                `ag3-ds` = "Dawid--Skene", `ag3-nb` = "Naive Bayes mixture")
+ag_auc <- s2_auc |> filter(method %in% names(ag_methods), language %in% names(agent_sets)) |>
+  group_by(method, language) |> summarise(auc = mean(auc, na.rm = TRUE), .groups = "drop")
+ag_f1 <- function(m, rule, L) {
+  x <- results |> filter(system == paste0("s2_", m, "_", rule, agent_sets[[L]]), language == L) |> pull(`2_f1`)
+  if (length(x)) x else NA_real_
+}
+ag_tab <- expand_grid(method = names(ag_methods), language = names(agent_sets)) |>
+  left_join(ag_auc, by = c("method", "language")) |>
+  mutate(f1 = map2_dbl(method, language, \(m, L) ag_f1(m, "kmeans2", L)),
+         cell = sprintf("%.3f / %.3f", auc, f1))
+# label-free weights against the agents' true AUC, per item
+ag_diag <- imap(agent_sets, \(suf, L) read_csv(file.path(root, sprintf("results/analysis/s2_agents_ag3_%s.csv", L)),
+                                               show_col_types = FALSE) |> mutate(language = L)) |> list_rbind()
+ag_hit <- ag_diag |> group_by(language, word) |>
+  summarise(hit = agent[which.max(v)] == agent[which.max(auc)],
+            xll_best = agent[which.max(auc)] == "xll",
+            est_xll = agent[which.max(v)] == "xll", .groups = "drop") |>
+  group_by(language) |> summarise(across(c(hit, xll_best, est_xll), mean), n = n())
+# within-class rank correlation of the agents (conditional independence check)
+ag_cor <- map(names(agent_sets), \(L)
+  s2_scores |> filter(method %in% c("xll", "e5", "bge"), language == L) |>
+    select(method, word, sentence_id, gold, score) |>
+    pivot_wider(names_from = method, values_from = score) |>
+    group_by(word, gold) |> filter(n() >= 5) |>
+    summarise(e5_bge = cor(e5, bge, method = "spearman"), xll_e5 = cor(xll, e5, method = "spearman"),
+              xll_bge = cor(xll, bge, method = "spearman"), .groups = "drop") |>
+    summarise(across(c(e5_bge, xll_e5, xll_bge), \(x) mean(x, na.rm = TRUE))) |> mutate(language = L)) |>
+  list_rbind()
+pct <- \(x) scales::percent(x, 1)
+hit_of <- \(L, col) ag_hit[[col]][ag_hit$language == L]
+# larger agent sets on the Swedish dev set: best F1 over aggregators and rules
+ag_sv_best <- \(prefix) results |> filter(str_starts(system, paste0("s2_", prefix, "-")), language == "SV") |>
+  pull(`2_f1`) |> max()
+```
+
+```{r s2-agents-table, results="asis"}
+ag_tab |> mutate(method = factor(ag_methods[method], ag_methods), language = factor(language, names(agent_sets))) |>
+  select(method, language, cell) |> pivot_wider(names_from = language, values_from = cell) |>
+  arrange(method) |>
+  kable(format = "latex", booktabs = TRUE, linesep = "", col.names = c("", names(agent_sets)),
+        caption = "Scorers as agents: mean per-item AUC / F1 with 2-means for the three single agents and for the label-free aggregators that combine them, on the Swedish development set and the three additional sets.") |>
+  kable_styling(font_size = 7, latex_options = "hold_position") |>
+  pack_rows("Single agents", 1, 3) |> pack_rows("Aggregators (XL-LEXEME, e5, BGE-M3)", 4, 8)
+```
+
+No aggregator improves on XL-LEXEME alone, in any of the four sets
+(Table \@ref(tab:s2-agents-table)): the best aggregate AUC is always below the
+XL-LEXEME AUC, and the simple mean of z-scores, which trusts every agent equally, is the
+best aggregator in every set. The label-free weights do not identify the best agent
+of each item: the agent with the largest weight is the one with the highest true AUC
+for `r pct(hit_of("DE", "hit"))` of the German, `r pct(hit_of("FI", "hit"))` of the
+Finnish and `r pct(hit_of("EN", "hit"))` of the English items, whereas always choosing
+XL-LEXEME would be right for `r pct(hit_of("DE", "xll_best"))`,
+`r pct(hit_of("FI", "xll_best"))` and `r pct(hit_of("EN", "xll_best"))`; the weights
+pick XL-LEXEME for only `r pct(hit_of("DE", "est_xll"))`, `r pct(hit_of("FI", "est_xll"))`
+and `r pct(hit_of("EN", "est_xll"))` of them.
+
+The reason is that the independence assumption fails. Within a class, the rankings of
+e5 and BGE-M3 are correlated (mean Spearman
+`r fmt3(min(ag_cor$e5_bge))`--`r fmt3(max(ag_cor$e5_bge))` over the four sets, against
+`r fmt3(min(c(ag_cor$xll_e5, ag_cor$xll_bge)))`--`r fmt3(max(c(ag_cor$xll_e5, ag_cor$xll_bge)))`
+between XL-LEXEME and either of them). The two retrieval embedders agree on something other
+than the target sense, and with three agents that agreement outvotes XL-LEXEME; with
+dependent agents the rank-one model attributes their shared factor to the label
+[@jaffe2016dependent]. On the Swedish development set, where NLI and Qwen3 scores are
+available, adding them (five agents) or also merging e5 and BGE-M3 into one agent (four
+agents) does not help either: the best F1 over all aggregators and rules is
+`r fmt3(ag_sv_best("ag5"))` and `r fmt3(ag_sv_best("ag4"))`, against
+`r fmt3(ag_f1("xll", "platt-ef1-lowo", "SV"))` for XL-LEXEME with Platt-EF1.
+
+\draftnote{Why agreement cannot replace labels here: agreement-based reliability needs a competent majority. On the Swedish development set the best of the five agents has an AUC of at most 0.65 for 4 of the 10 words (\emph{dumpa}, \emph{fru}, \emph{förort}, \emph{skär}), so the shared factor that the aggregators find is not the target sense. Merging the correlated pair removes the double counting but leaves a single competent agent on most words. Methods for dependent agents \citep{jaffe2016dependent} first group the agents by their correlations and need several agents per group, which we do not have on CPU (NLI is about three times slower than XL-LEXEME, and Qwen3 is slower still). A fair test of the idea needs more agents that are both competent and diverse, e.g.\ several word-in-context models; this belongs to the later GPU phase. The aggregation code is \texttt{src/s2\_agents.py}; the per-item weights and true AUCs are in \texttt{results/analysis/s2\_agents\_*.csv}.}
+
+## Subtask 1 {#sec:res-s1}
+
+```{r s1-grid-data}
+grid <- bind_rows(
+  read_csv(file.path(root, "results/analysis/s1_grid_xll_synEN.csv"), show_col_types = FALSE) |>
+    mutate(data = "Synthetic EN (40 words)"),
+  read_csv(file.path(root, "results/analysis/s1_grid_xll_SV.csv"), show_col_types = FALSE) |>
+    mutate(data = "Swedish dev (10 words)"))
+# main system: selected among the methods of the original sweep (agglomerative, AP), fixed
+# before the graph-based methods were added
+best_syn <- grid |> filter(str_starts(data, "Synthetic"), algo %in% c("agglo-average", "agglo-complete", "ap")) |>
+  slice_max(`1a_fcubed`, n = 1)
+at_best_sv <- grid |> filter(str_starts(data, "Swedish"), algo == best_syn$algo, param == best_syn$param)
+one_syn <- grid |> filter(str_starts(data, "Synthetic"), mean_clusters == 1) |> pull(`1a_fcubed`) |> first()
+s1_base <- results |> filter(str_starts(system, "baseline:s1_"), language == "SV")
+```
+
+```{r s1-grid, fig.cap="Subtask 1 hyper-parameter sweep for agglomerative clustering of XL-LEXEME embeddings: official 1a and 1b scores as a function of the cosine-distance threshold. The dotted line marks the threshold selected on synthetic English.", fig.height=2.6}
+grid |>
+  filter(str_starts(algo, "agglo")) |>
+  pivot_longer(c(`1a_fcubed`, `1b_spearman`), names_to = "metric") |>
+  mutate(metric = recode(metric, `1a_fcubed` = '"1a:"~F[B^3]', `1b_spearman` = '"1b:"~rho'),
+         linkage = str_remove(algo, "agglo-")) |>
+  ggplot(aes(param, value, colour = linkage, linetype = data)) +
+  geom_vline(xintercept = best_syn$param, linetype = "dotted", colour = "grey40") +
+  geom_line() + geom_point(size = 0.8) +
+  facet_wrap(~metric, scales = "free_y", labeller = label_parsed) +
+  scale_colour_manual(values = c(average = "#1b6ca8", complete = "#e08a1e")) +
+  labs(x = "distance threshold", y = NULL, colour = "linkage", linetype = NULL) +
+  theme_minimal(base_size = 7) +
+  theme(legend.position = "bottom", legend.box = "vertical", legend.margin = margin(0, 0, 0, 0))
+```
+
+```{r s1-table, results="asis"}
+algo_names <- c("agglo-average" = "agglomerative, average", "agglo-complete" = "agglomerative, complete",
+                "ap" = "affinity propagation", "spectral-sil" = "spectral + silhouette",
+                "cc" = "correlation clustering")
+# per family: the parameter with the best 1a score on synthetic English, evaluated on Swedish
+fam_sel <- grid |> filter(str_starts(data, "Synthetic")) |> group_by(algo) |>
+  slice_max(`1a_fcubed`, n = 1, with_ties = FALSE) |> ungroup() |>
+  select(algo, param, syn_b3 = `1a_fcubed`, syn_k = mean_clusters) |>
+  inner_join(grid |> filter(str_starts(data, "Swedish")) |>
+               select(algo, param, B3 = `1a_fcubed`, rho = `1b_spearman`, k = mean_clusters),
+             by = c("algo", "param")) |>
+  arrange(desc(syn_b3))
+bind_rows(
+  s1_base |> transmute(System = str_remove(system, "baseline:s1_") |> str_replace_all("_", " "),
+                       syn_b3 = NA_real_, B3 = `1a_fcubed`, rho = `1b_spearman`),
+  fam_sel |> transmute(System = sprintf("%s (%.2g)", algo_names[algo], param), syn_b3, B3, rho)) |>
+  mutate(across(where(is.numeric), fmt3), syn_b3 = replace_na(syn_b3, "--")) |>
+  kable(format = "latex", booktabs = TRUE, linesep = "",
+        col.names = c("System", "syn F$_{B^3}$", "1a F$_{B^3}$", "1b $\\rho$"), escape = FALSE,
+        caption = "Subtask 1 on the Swedish development set (official scorer). For each clustering method of XL-LEXEME embeddings, the hyper-parameter (in parentheses) was selected by the 1a score on synthetic English (syn F$_{B^3}$, 40 words); baselines below the rule use no tuning.") |>
+  row_spec(nrow(s1_base), hline_after = TRUE) |>
+  kable_styling(font_size = 7, latex_options = "hold_position")
+```
+
+On synthetic English, the best 1a score is obtained with `r best_syn$algo` clustering at
+a threshold of `r best_syn$param` (F$_{B^3}$ = `r fmt3(best_syn[["1a_fcubed"]])`,
+`r sprintf("%.1f", best_syn$mean_clusters)` clusters per word on average, against
+`r fmt3(one_syn)` for a single cluster). Applied unchanged to Swedish
+(Table \@ref(tab:s1-table)), the same configuration reaches
+F$_{B^3}$ = `r fmt3(at_best_sv[["1a_fcubed"]])` and $\rho$ = `r fmt3(at_best_sv[["1b_spearman"]])`,
+improving over the one-cluster baseline in 1a and over all trivial baselines in 1b.
+Figure \@ref(fig:s1-grid) shows that the optimal threshold is the same on both
+datasets, which suggests that a cut-off calibrated on synthetic data transfers across
+languages for XL-LEXEME.
+
+```{r s1-graph}
+fs <- \(a) fam_sel[fam_sel$algo == a, ]
+agg <- fs("agglo-average"); ccs <- fs("cc"); sps <- fs("spectral-sil")
+sp_sv <- grid |> filter(str_starts(data, "Swedish"), algo == "spectral-sil")
+```
+
+The graph-based methods do not improve on agglomerative clustering. Correlation
+clustering is on par with it on synthetic English (F$_{B^3}$ `r fmt3(ccs$syn_b3)` at
+$\theta$ = `r ccs$param` against `r fmt3(agg$syn_b3)`) and slightly below on Swedish
+(`r fmt3(ccs$B3)` / $\rho$ = `r fmt3(ccs$rho)` against `r fmt3(agg$B3)` / `r fmt3(agg$rho)`).
+Spectral clustering with silhouette selection is clearly worse
+(Swedish F$_{B^3}$ at most `r fmt3(max(sp_sv[["1a_fcubed"]]))`, $\rho$ at most
+`r fmt3(max(sp_sv[["1b_spearman"]]))`): the silhouette almost always prefers $k = 2$
+(`r sprintf("%.1f", sps$syn_k)` clusters per word on synthetic English, whose words have
+many senses), and raising the minimum silhouette only moves words to a single cluster.
+
+```{r s1-graph-diag}
+gd <- read_csv(file.path(root, "results/analysis/s1_graph_SV.csv"), show_col_types = FALSE)
+gd_w <- \(w, col) gd[[col]][gd$word == w]
+```
+
+\draftnote{Spectral clustering + silhouette was the best method in \citet{schlechtweg2025sense}, but there the graph edges were probabilities from word-in-context cross-encoders, evaluated by ARI on 24 words. XL-LEXEME cosines are positive for almost all different-sense pairs (`r scales::percent(mean(gd$diff_pos, na.rm = TRUE), 0.1)` on the Swedish gold; median `r fmt3(median(gd$diff_median_cos, na.rm = TRUE))` against `r fmt3(median(gd$same_median_cos))` for same-sense pairs, per-word medians), so the affinity graph is dense and the silhouette is dominated by the split off of the most distinct sense, favouring two clusters. Correlation clustering at $\theta$ = 0.6 stays close to its average-linkage starting point: on average `r scales::percent(mean(gd$pair_disagree), 0.1)` of the usage pairs change co-membership (at most `r scales::percent(max(gd$pair_disagree), 0.1)`, for \emph{fröken}), mostly by splitting off small clusters (`r sum(gd$k_cc > gd$k_agglo)` of `r nrow(gd)` words get more clusters). Given that the gold graphs were clustered with correlation clustering we expected a closer match; the difference is that our edges are dense model similarities rather than sparse human judgements. The same diagnostics show a scorer limit: for \emph{kvinna} different-sense pairs are almost as similar as same-sense pairs (median cosine `r fmt3(gd_w("kvinna", "diff_median_cos"))` vs `r fmt3(gd_w("kvinna", "same_median_cos"))`), so no clustering of XL-LEXEME embeddings can separate its senses, which is also the word where the Subtask 2 scores are below chance. Selection protocol note: by the 1a score on synthetic English alone, correlation clustering ($\theta$ = `r ccs$param`) and average linkage (`r agg$param`) are tied to within `r sprintf("%.4f", abs(ccs$syn_b3 - agg$syn_b3))`; we keep average linkage as the main system, which was fixed before the graph methods were tried.}
+
+\draftnote{Findings: (1) 1a and 1b prefer different granularities: finer clusterings (lower thresholds, complete linkage) often give a higher $\rho$ at a lower F$_{B^3}$, so a single setting is a compromise; we select on 1a for now. (2) Affinity propagation with the median-similarity preference over-segments (tens of clusters per word); only strongly negative preferences give competitive 1a scores, still below agglomerative clustering. (3) Synthetic English words have more senses than the Swedish dev words, which explains the lower absolute scores. (4) Multi-sense assignment did not help: see below.}
+
+```{r s1-multi}
+multi <- read_csv(file.path(root, "results/analysis/s1_multi_xll_SV.csv"), show_col_types = FALSE)
+multi_lowo <- results |> filter(str_detect(system, "multi-lowo"), language == "SV")
+```
+
+\draftnote{Negative result (multi-sense): every margin $\delta \in [`r min(multi$delta, na.rm=TRUE)`, `r max(multi$delta, na.rm=TRUE)`]$ lowers both scores slightly (F$_{B^3}$ from `r fmt3(multi$"1a_fcubed"[is.na(multi$delta)])` to `r fmt3(min(multi$"1a_fcubed"))`; $\rho$ from `r fmt3(multi$"1b_spearman"[is.na(multi$delta)])` to `r fmt3(min(multi$"1b_spearman"))`), and leave-one-word-out selection picks ``no secondary sense'' for every word. At most `r scales::percent(max(multi$multi_rate), 0.1)` of the usages receive a second sense, against about 13\% in the gold data: the centroid margin does not identify the gold multi-sense usages, which likely lie inside a single induced cluster rather than between two.}
+
+# Conclusion
+
+TODO.
+
+# Limitations {-}
+
+TODO (required section for ACL-style venues).

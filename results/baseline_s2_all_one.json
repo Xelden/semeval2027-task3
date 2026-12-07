@@ -1,0 +1,8 @@
+{
+  "system": "baseline:s2_all_one",
+  "results": {
+    "SV": {
+      "2_f1": 0.4716295998837337
+    }
+  }
+}
